@@ -1,0 +1,404 @@
+import argparse
+import os
+from pathlib import Path
+import shutil
+import sys
+import termios
+import tty
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common as c
+from common import HOME, BIN, tr, check, Stop, run, write, numbered
+import packages as pk
+import snapshots
+import stack
+
+LANGFILE = (
+    Path("/etc/astrastack/language")
+    if os.geteuid() == 0
+    else Path.home() / ".config/astrastack/language"
+)
+
+
+def labels():
+    return dict(
+        zip(
+            "install update repair status diagnostics backup restore schedule system guard connect zapret rollback clean setup language exit".split(),
+            tr(
+                "Install|Update|Repair|Status|Diagnostics|Backup|Verify / restore|Schedule backups|System settings|Game protection|Connectivity|Zapret2|Roll back settings|Clean package cache|Install command|Language|Exit",
+                "Установка|Обновление|Восстановить компоненты|Статус|Диагностика|Резервная копия|Проверка / восстановление|Расписание копий|Настройка системы|Защита игровых серверов|Проверка связи|Zapret2|Откат настроек|Очистка кэша пакетов|Установить команду|Язык|Выход",
+                "Встановлення|Оновлення|Відновити компоненти|Стан|Діагностика|Резервна копія|Перевірка / відновлення|Розклад копій|Налаштування системи|Захист ігрових серверів|Перевірка звʼязку|Zapret2|Відкат налаштувань|Очищення кешу пакунків|Встановити команду|Мова|Вихід",
+            ).split("|"),
+        )
+    )
+
+
+def choose(title, options):
+    items = list(options)
+    cursor = 0
+    interactive = (
+        sys.stdin.isatty() and sys.stdout.isatty() and os.getenv("TERM") != "dumb"
+    )
+    while True:
+        print(
+            ("\033[2J\033[H" if interactive else "")
+            + "AstraStack   /   "
+            + title
+            + "   ↑ ↓  Enter  ·  q"
+        )
+        for i, key in enumerate(items):
+            print(" ›" if cursor == i else "  ", str(i + 1).rjust(2), options[key])
+        if interactive:
+            fd = sys.stdin.fileno()
+            mode = termios.tcgetattr(fd)
+            try:
+                tty.setcbreak(fd)
+                k = sys.stdin.read(1)
+                if k == "\x1b":
+                    k = sys.stdin.read(2)
+            finally:
+                termios.tcsetattr(fd, termios.TCSADRAIN, mode)
+            if k in ("[A", "k", "[B", "j"):
+                cursor = (cursor + (1 if k in ("[B", "j") else -1)) % len(items)
+                continue
+            if k in ("\n", "\r"):
+                return items[cursor]
+            if k.isdigit() and len(items) > 9:
+                k += input(k)
+        else:
+            k = input("> ") or "1"
+        if k == "q" or not k:
+            raise SystemExit()
+        if k.isdigit() and 0 < int(k) <= len(items):
+            return items[int(k) - 1]
+
+
+def language():
+    c.LANG = choose(
+        "Язык · Мова · Language", {"ru": "Русский", "uk": "Українська", "en": "English"}
+    )
+    write(LANGFILE, c.LANG + "\n", 0o644)
+
+
+def menu(a):
+    if c.LANG not in c.INDEX:
+        language()
+    a.action = choose(tr("Management", "Управление", "Керування"), labels())
+    if a.action in ("exit", "language"):
+        return
+    if a.action in ("install", "update", "repair", "status", "diagnostics"):
+        a.components = choose(
+            labels()[a.action],
+            {
+                "full": tr("Full stack", "Весь стек", "Весь стек"),
+                **{k: k for k in pk.OPTIONS},
+            },
+        )
+        if a.action in ("install", "update", "repair") and a.components in (
+            "full",
+            "panel",
+            "php",
+        ):
+            a.channel = choose(
+                "Panel", {k: pk.RELEASE[k][0] for k in ["v1", "v2", "beta"]}
+            )
+        if (
+            a.action == "install"
+            and a.components in ("full", "panel")
+            and not stack.STATE.exists()
+        ):
+            a.domain = input(tr("Domain", "Домен", "Домен") + " > ")
+            a.tls = choose(
+                "TLS",
+                {
+                    "le": "Let's Encrypt",
+                    "custom": tr(
+                        "Existing certificate", "Свой сертификат", "Власний сертифікат"
+                    ),
+                    "http": "HTTP",
+                },
+            )
+            if a.tls == "le":
+                a.email = input("Email > ")
+            if a.tls == "custom":
+                a.cert, a.key = input("fullchain.pem > "), input("privkey.pem > ")
+        if a.action == "update" and a.channel == "v2":
+            a.major = input(
+                tr("Major upgrade", "Смена основной версии", "Зміна основної версії")
+                + " · UPGRADE-2 > "
+            )
+    if a.action == "system":
+        a.components = choose(
+            labels()["system"],
+            {
+                x: x
+                for x in [
+                    "dns",
+                    "timezone",
+                    "ssh",
+                    "swap",
+                    "tuning",
+                    "firewall",
+                    "updates",
+                    "fail2ban",
+                ]
+            },
+        )
+    if a.action == "guard":
+        a.mode = choose(
+            labels()["guard"], {x: x for x in ["monitor", "filter", "stats", "detach"]}
+        )
+        if a.mode in ("filter", "monitor"):
+            a.interface = input(tr("Interface", "Интерфейс", "Інтерфейс") + " > ")
+            a.ports = input("UDP [7777] > ") or "7777"
+            if a.mode == "filter":
+                a.enable_filter = input("FILTER > ") == "FILTER"
+    if a.action == "zapret":
+        a.mode = choose("Zapret2", {x: x for x in ("enable", "disable")})
+    if a.action == "restore":
+        a.source = Path(
+            input(tr("Snapshot path", "Путь к копии", "Шлях до копії") + " > ")
+        )
+    if a.action in ("backup", "schedule"):
+        a.dest = Path(input(f"[{a.dest}] > ") or a.dest)
+        a.parts = input(f"[{a.parts}] > ") or a.parts
+    if a.action == "system" and a.components == "timezone":
+        a.zone = input("Europe/Kyiv · UTC > ") or "UTC"
+    a.apply = not a.dry_run
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Stop(
+            tr("Invalid arguments", "Неверные параметры", "Неправильні параметри")
+            + " · astrastack --help"
+        )
+
+
+def parse(argv):
+    p = Parser(add_help=False, allow_abbrev=False)
+    p.add_argument("action", nargs="?", choices=labels())
+    p.add_argument("components", nargs="?", default="full")
+    p.add_argument("--lang", choices=c.INDEX)
+    p.add_argument("-h", "--help", action="store_true")
+    for flag in "apply yes dry-run enable-filter".split():
+        p.add_argument("--" + flag, action="store_true")
+    p.add_argument("--channel", choices=["v1", "v2", "beta"])
+    p.add_argument("--tls", choices=["le", "http", "custom"], default="le")
+    for flag, value in dict(
+        domain="",
+        email="",
+        cert="",
+        key="",
+        major="",
+        parts="panel,db,node,games",
+        db="panel",
+        period="daily",
+        mode="monitor",
+        interface="",
+        ports="7777",
+        allow="",
+        deny="",
+        resolver="yandex",
+        zone="UTC",
+        services="discord,telegram,github,docker",
+        container="",
+        extra="",
+        strategy="split",
+        confirm="",
+        **{"new-db": "", "telegram-ip": ""},
+    ).items():
+        p.add_argument("--" + flag, default=value)
+    for flag, value in dict(
+        dest=snapshots.DEFAULT, games=snapshots.DATA, source=None, target=None
+    ).items():
+        p.add_argument("--" + flag, type=Path, default=value)
+    for flag, value in dict(
+        property=6, keep=7, pps=1000, handshakes=60, swap=2, **{"ssh-port": 22}
+    ).items():
+        p.add_argument("--" + flag, default=value, type=int)
+    a = p.parse_intermixed_args(argv)
+    if a.lang:
+        c.LANG = a.lang
+    elif LANGFILE.is_file():
+        c.LANG = LANGFILE.read_text().strip()
+    if c.LANG not in c.INDEX:
+        c.LANG = "en"
+    if a.help:
+        print(
+            tr(
+                "Preview by default. Apply with --apply.",
+                "По умолчанию показан план. Для выполнения укажите --apply.",
+                "Типово показано план. Для виконання вкажіть --apply.",
+            )
+        )
+        for k, v in labels().items():
+            print(f"  {k:14} {v}")
+        print(
+            "astrastack install [full|"
+            + ",".join(pk.OPTIONS)
+            + "] --channel v1|v2|beta --domain FQDN --tls le|custom|http --email EMAIL [--cert PATH --key PATH]"
+        )
+        print(
+            "astrastack system dns,timezone,ssh,swap,tuning,firewall,updates,fail2ban --resolver yandex|quad9|google --zone UTC --ssh-port 22"
+        )
+        print(
+            "astrastack guard --mode monitor|filter|stats|detach --interface eth0 --ports 7777,7778 --pps 1000 --handshakes 60 --allow IP --deny IP --enable-filter"
+        )
+        print(
+            "astrastack backup|schedule --dest PATH --parts panel,db,node,games --games PATH --db panel --keep 7 --period daily|weekly"
+        )
+        print(
+            "astrastack restore --source PATH [--target PATH --new-db NAME --confirm RESTORE]"
+        )
+        print(
+            "astrastack zapret --mode enable|disable --services discord,telegram,github,docker --extra FQDN --strategy split|disorder"
+        )
+        print(
+            "astrastack connect [--container NAME] [--extra FQDN]\n--lang ru|uk|en   --dry-run   --apply --yes"
+        )
+        raise SystemExit()
+    if not a.action:
+        if not a.lang and not LANGFILE.is_file():
+            language()
+        menu(a)
+    if (
+        os.geteuid() == 0
+        and stack.STATE.exists()
+        and a.action == "install"
+        and ("panel" in a.components.split(",") or a.components == "full")
+    ):
+        a.tls = c.config(stack.STATE)["tls"]
+    if not a.channel:
+        a.channel = (
+            c.config(stack.STATE).get("channel", "v1") if os.geteuid() == 0 else "v1"
+        )
+    check(a.period in ["daily", "weekly"], "--period")
+    numbered(a.keep, 1, 10000)
+    return a
+
+
+def status(a, p):
+    for name in p.selected:
+        unit = p.units.get(name)
+        print(
+            name,
+            "·",
+            run("systemctl", "is-active", unit, ok=(0, 1, 3, 4))
+            if unit and Path("/run/systemd/system").exists()
+            else ", ".join(
+                x + (" ✓" if p.installed(x) else " —") for x in p.mapping[name]
+            ),
+        )
+    if "panel" in p.components and stack.PANEL.exists():
+        print(
+            stack.PANEL,
+            c.config(stack.STATE).get("version", "?") if os.geteuid() == 0 else "",
+        )
+    if "wings" in p.components:
+        print(stack.WINGS, stack.WINGS.exists(), stack.NODE, stack.NODE.exists())
+    if a.action == "diagnostics":
+        print("GiB", shutil.disk_usage("/").free >> 30, "load", os.getloadavg())
+        for cmd in [
+            ["nginx", "-t"],
+            ["mariadb-admin", "ping"],
+            ["redis-cli", "ping"],
+            ["docker", "info"],
+            [p.bin, "-v"],
+        ]:
+            if shutil.which(cmd[0]):
+                try:
+                    run(*cmd)
+                    print(cmd[0], "✓")
+                except Stop as e:
+                    print(e)
+
+
+def main():
+    a = parse(sys.argv[1:])
+    op = a.action
+    if op == "exit":
+        return
+    if op == "language":
+        if not a.dry_run:
+            language()
+        return
+    print("AstraStack ·", labels()[op], flush=True)
+    if op in ("install", "update", "repair", "status", "diagnostics"):
+        p = pk.Plan(a)
+        if op in ("status", "diagnostics"):
+            return status(a, p)
+        print(p.distro, p.version, p.arch, "·", ", ".join(p.selected))
+        print(*p.sources, *p.packages)
+        if "panel" in p.components:
+            print(
+                "Panel", pk.RELEASE[a.channel][0], p.php, a.domain, a.tls, stack.PANEL
+            )
+            if op != "install":
+                print("→", a.dest)
+        if "wings" in p.components:
+            print("Wings", pk.RELEASE["wings"][0], stack.WINGS)
+        if os.geteuid() == 0 or a.domain:
+            stack.validate(a, p)
+        task = lambda: stack.apply(a, p)
+    elif op == "setup":
+        print(BIN)
+        task = c.install_cli
+    elif op in ("backup", "schedule"):
+        print(a.parts, "→", a.dest, a.period if op == "schedule" else "", a.keep)
+        task = lambda: (
+            snapshots.schedule(a)
+            if op == "schedule"
+            else snapshots.snapshot(a.dest, a.parts.split(","), a.db, a.games, a.keep)
+        )
+    elif op == "restore":
+        check(a.source, "--source")
+        snapshots.verify(a.source)
+        print("SHA256 ✓", a.source, "→", a.target, a.new_db)
+        if not a.target and not a.new_db:
+            return
+        check(a.confirm == "RESTORE", "--confirm RESTORE")
+        task = lambda: snapshots.restore(a.source, a.target, a.new_db)
+    else:
+        import network
+
+        task = network.plan(a)
+        if not task:
+            return
+    if a.dry_run or not a.apply:
+        print(tr("Preview only", "Только план", "Лише план"), "· --apply")
+        return
+    if not a.yes:
+        check(
+            input(
+                tr("Apply changes?", "Применить изменения?", "Застосувати зміни?")
+                + " [yes/N] "
+            )
+            == "yes",
+            "yes",
+        )
+    with c.lock():
+        audit = HOME / "actions.log"
+        with audit.open("a") as f:
+            f.write(f"{int(time.time())} {op} start\n")
+            try:
+                task()
+            except BaseException:
+                f.write(f"{int(time.time())} {op} failed\n")
+                raise
+            f.write(f"{int(time.time())} {op} ok\n")
+    print("✓", labels()[op])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Stop, OSError, ValueError, EOFError, KeyboardInterrupt, KeyError) as e:
+        print(
+            tr("Stopped", "Остановлено", "Зупинено"),
+            "·",
+            e if isinstance(e, Stop) else type(e).__name__,
+            file=sys.stderr,
+        )
+        sys.exit(1)

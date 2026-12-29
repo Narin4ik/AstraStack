@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+dir=$(dirname "$(readlink -f "$0")")
+for interpreter in /usr/bin/python{3.14,3.13,3.12,3.11,3.10,3.9,3}; do
+  if [[ -x "$interpreter" ]]; then
+    exec "$interpreter" -IB "$dir/astra/main.py" "$@"
+  fi
+done
+echo 'Required / Требуется / Потрібен Python ≥ 3.9' >&2
+exit 1

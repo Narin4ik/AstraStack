@@ -1,1 +1,9 @@
 .vagrant
+
+__pycache__/
+*.pyc
+.env
+*.sql
+*.key
+*.pem
+.ruff_cache/
