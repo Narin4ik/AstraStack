@@ -1,4 +1,5 @@
 import os
+import tempfile
 import platform
 import shutil
 from pathlib import Path
@@ -86,6 +87,8 @@ class Plan:
                 self.sources.insert(0, "epel")
             if "docker" in self.components:
                 self.sources.append("docker-ce")
+        if "netdata" in self.components:
+            self.sources.append("netdata")
         if v == "22.04" and "mariadb" in self.components and a.channel != "v1":
             self.sources.append("mariadb-10.11")
         php_ext = "cli common fpm gd mbstring bcmath xml curl zip".split() + (
@@ -119,7 +122,7 @@ class Plan:
             "fail2ban": ["fail2ban"],
             "tools": [
                 "curl",
-                "dnsutils" if self.apt else "bind-utils",
+                "bind9-dnsutils" if self.apt else "bind-utils",
                 "iproute2" if self.apt else "iproute",
                 "ethtool",
                 "mtr-tiny" if self.apt else "mtr",
@@ -181,7 +184,11 @@ class Plan:
                 source
                 for source in self.sources
                 if any(
-                    pkg.startswith("mariadb" if source == "mariadb-10.11" else "php")
+                    pkg.startswith(
+                        {"mariadb-10.11": "mariadb", "netdata": "netdata"}.get(
+                            source, "php"
+                        )
+                    )
                     for pkg in packages
                 )
             ]
@@ -233,7 +240,11 @@ class Plan:
             )
 
     def source(self, name):
-        if name == "ppa:ondrej/php":
+        if name == "netdata":
+            if not self.apt:
+                run("dnf", "install", "-y", "gnupg2", "curl", "ca-certificates")
+            self.netdata()
+        elif name == "ppa:ondrej/php":
             run("apt-get", "-y", "--no-remove", "install", "software-properties-common")
             run("add-apt-repository", "-y", name)
         elif name in ("sury", "mariadb-10.11"):
@@ -293,3 +304,71 @@ class Plan:
                 "--add-repo",
                 "https://download.docker.com/linux/rhel/docker-ce.repo",
             )
+
+    def netdata(self):
+        base = "https://repository.netdata.cloud"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "netdatabot.key"
+            run(
+                "curl",
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "-o",
+                path,
+                base + "/netdatabot.gpg.key",
+            )
+            records = run(
+                "gpg",
+                "--homedir",
+                folder,
+                "--batch",
+                "--with-colons",
+                "--show-keys",
+                path,
+            )
+            ids = [
+                line.split(":")[9]
+                for line in records.splitlines()
+                if line.startswith("fpr:")
+            ]
+            check(
+                ids
+                and ids[0] == "6E155DC153906B73765A74A99DD4A74CECFA8F4F"
+                and records.count("pub:") == 1,
+                "Netdatabot",
+            )
+            if self.apt:
+                key = Path("/etc/apt/keyrings/astrastack-netdata.gpg")
+                key.parent.mkdir(mode=0o755, exist_ok=True)
+                run("gpg", "--batch", "--yes", "--dearmor", "-o", key, path)
+                key.chmod(0o644)
+                suite = {
+                    "12": "bookworm",
+                    "13": "trixie",
+                    "22.04": "jammy",
+                    "24.04": "noble",
+                    "26.04": "resolute",
+                }[self.version]
+                write(
+                    Path("/etc/apt/sources.list.d/astrastack-netdata.list"),
+                    f"deb [signed-by={key} by-hash=yes] {base}/repos/stable/{self.distro}/ {suite}/\n",
+                    0o644,
+                )
+            else:
+                key = Path("/etc/pki/rpm-gpg/astrastack-netdata")
+                write(key, path.read_text(), 0o644)
+                write(
+                    Path("/etc/yum.repos.d/astrastack-netdata.repo"),
+                    f"""[astrastack-netdata]
+name=Netdata Stable
+baseurl={base}/repos/stable/el/{self.version}/$basearch/
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file://{key}
+""",
+                    0o644,
+                )

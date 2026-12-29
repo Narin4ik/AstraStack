@@ -54,6 +54,27 @@ def private(path):
 
 
 def run(*argv, data=None, out=subprocess.PIPE, cwd=None, ok=(0,), env=None):
+    if argv[0] in ("apt-get", "dnf", "gpg", "add-apt-repository"):
+        print(
+            argv[0],
+            next(
+                (
+                    arg
+                    for arg in argv
+                    if arg
+                    in (
+                        "update",
+                        "install",
+                        "reinstall",
+                        "upgrade",
+                        "--dearmor",
+                        "--show-keys",
+                    )
+                ),
+                "",
+            ),
+            flush=True,
+        )
     p = subprocess.run(
         argv,
         check=False,

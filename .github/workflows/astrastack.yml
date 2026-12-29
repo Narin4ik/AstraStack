@@ -21,13 +21,20 @@ jobs:
       - name: Check nft and XDP in private namespaces
         if: github.event_name == 'push'
         run: sudo unshare --mount --net --propagation private /usr/bin/python3 -IB tests/isolation.py
+      - name: Install optional components in disposable Debian
+        if: github.event_name == 'push'
+        run: docker run --rm -v "$PWD:/src:ro" -w /src debian:13 bash tests/optional.sh
   integration:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
+          - {image: 'debian:12', channel: v2, components: panel}
+          - {image: 'ubuntu:22.04', channel: v2, components: panel}
+          - {image: 'ubuntu:26.04', channel: v2, components: panel}
           - {image: 'debian:13', channel: v1, components: panel}
           - {image: 'debian:13', channel: beta, components: full}
           - {image: 'ubuntu:24.04', channel: v2, components: panel}

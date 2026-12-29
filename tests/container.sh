@@ -29,6 +29,7 @@ astrastack --lang uk install "$selection" --channel "$channel" --apply --yes
 if [[ $selection == full ]]; then
   docker --version
   wings version
+  astrastack repair wings --apply --yes
   [[ ! -e /etc/pterodactyl/config.yml ]]
 fi
 check_panel() {
@@ -40,6 +41,11 @@ check_panel
 if [[ $channel == v1 ]]; then
   astrastack install php --channel v2 --apply --yes
   astrastack update panel --channel v2 --major UPGRADE-2 --apply --yes
+  [[ $(sha256sum /var/www/pterodactyl/.env) == "$key" ]]
+  check_panel
+fi
+if [[ $channel == beta ]]; then
+  astrastack repair panel --apply --yes
   [[ $(sha256sum /var/www/pterodactyl/.env) == "$key" ]]
   check_panel
 fi
