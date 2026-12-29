@@ -87,7 +87,7 @@ reject:
 SEC("xdp") int astra_ingress(struct xdp_md *ctx) {
     return inspect((void *)(long)ctx->data,(void *)(long)ctx->data_end);
 }
-char license[] SEC("license")="GPL";
+char astra_license[] SEC("license")="GPL";
 #else
 int main(void) {
     unsigned char packet[64]={};

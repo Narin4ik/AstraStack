@@ -1,7 +1,7 @@
 import os
-from pathlib import Path
 import platform
 import shutil
+from pathlib import Path
 
 from common import BASE, check, config, run, write
 
@@ -38,7 +38,9 @@ class Plan:
         self.php = "8.4" if d == "debian" and v == "13" and a.channel != "v1" else "8.3"
         self.bin = "/usr/bin/php" + (self.php if self.apt else "")
         self.sock = (
-            f"/run/php/php{self.php}-fpm.sock" if self.apt else "/run/php-fpm/www.sock"
+            f"/run/php/php{self.php}-fpm.sock"
+            if self.apt
+            else "/run/php-fpm/astrastack.sock"
         )
         self.user = "www-data" if self.apt else "nginx"
         cache = "redis-server" if self.apt else ("valkey" if v == "10" else "redis")
@@ -89,6 +91,8 @@ class Plan:
         php_ext = "cli common fpm gd mbstring bcmath xml curl zip".split() + (
             ["mysql"] if self.apt else ["mysqlnd", "process", "pdo"]
         )
+        if not self.apt:
+            php_ext.extend(["sodium", "opcache"])
         if a.channel != "v1":
             php_ext.append("intl")
         self.mapping = {
@@ -107,6 +111,7 @@ class Plan:
                 "cron" if self.apt else "cronie",
             ],
             "docker": ["docker.io"]
+            + (["docker-cli"] if d == "debian" and v == "13" else [])
             if self.apt
             else ["docker-ce", "docker-ce-cli", "containerd.io"],
             "wings": ["curl", "ca-certificates"],
@@ -122,6 +127,7 @@ class Plan:
             ],
             "xdp": [
                 "clang",
+                "libc6-dev" if self.apt else "glibc-devel",
                 "libbpf-dev" if self.apt else "libbpf-devel",
                 "linux-libc-dev" if self.apt else "kernel-headers",
                 "bpftool" if d != "ubuntu" else "linux-tools-common",
@@ -130,6 +136,12 @@ class Plan:
             ],
             "zapret2": ["curl", "ca-certificates", "nftables", "tar"],
         }
+        if d == "ubuntu":
+            self.mapping["xdp"].append("linux-tools-" + platform.release())
+        if not self.apt:
+            self.mapping["panel"].extend(
+                ["policycoreutils-python-utils", "selinux-policy-targeted"]
+            )
         self.packages = sorted(
             set(
                 p
@@ -151,6 +163,12 @@ class Plan:
     def packages_apply(self):
         packages = self.packages
         if self.action == "install":
+            if (
+                "docker" in self.components
+                and shutil.which("dockerd")
+                and shutil.which("docker")
+            ):
+                packages = [x for x in packages if x not in self.mapping["docker"]]
             packages = [p for p in packages if not self.installed(p)]
         if not packages:
             return
@@ -159,7 +177,15 @@ class Plan:
         if self.apt:
             os.environ["DEBIAN_FRONTEND"] = "noninteractive"
             run("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
-            if self.sources and self.action != "update":
+            sources = [
+                source
+                for source in self.sources
+                if any(
+                    pkg.startswith("mariadb" if source == "mariadb-10.11" else "php")
+                    for pkg in packages
+                )
+            ]
+            if sources and self.action != "update":
                 run(
                     "apt-get",
                     "install",
@@ -170,7 +196,7 @@ class Plan:
                     "ca-certificates",
                     "gnupg",
                 )
-                for source in self.sources:
+                for source in sources:
                     self.source(source)
                 run("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
             args = {

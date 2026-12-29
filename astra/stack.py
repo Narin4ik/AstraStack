@@ -1,4 +1,3 @@
-from pathlib import Path
 import json
 import os
 import re
@@ -6,7 +5,9 @@ import secrets
 import shutil
 import tempfile
 import time
+from pathlib import Path
 
+import snapshots
 from common import (
     HOME,
     PANEL,
@@ -23,7 +24,6 @@ from common import (
     write,
 )
 from packages import RELEASE
-import snapshots
 
 STATE = HOME / "panel.json"
 SITE = Path("/etc/nginx/conf.d/astrastack.conf")
@@ -156,6 +156,8 @@ WantedBy=multi-user.target
 
 
 def validate(a, p):
+    if "wings" in p.components and a.action != "install":
+        check((HOME / "wings.sha").is_file(), WINGS)
     if "wings" in p.components and (WINGS.exists() or WUNIT.exists()):
         check(
             (HOME / "wings.sha").exists() and WUNIT.exists() and not WINGS.is_symlink(),
@@ -168,7 +170,10 @@ def validate(a, p):
     old = config(STATE)
     if old:
         check(
-            PANEL.is_dir() and not PANEL.is_symlink() and (PANEL / ".env").is_file(),
+            PANEL.is_dir()
+            and not PANEL.is_symlink()
+            and (PANEL / ".env").is_file()
+            and not (PANEL / ".env").is_symlink(),
             PANEL,
         )
         for k in ["domain", "tls", "cert", "key"]:
@@ -182,8 +187,11 @@ def validate(a, p):
                 ),
                 path,
             )
-        if a.action == "install":
-            check(old["channel"] == a.channel, "update")
+        if a.action in ("install", "repair"):
+            check(
+                old["channel"] == a.channel and old["version"] == RELEASE[a.channel][0],
+                "update panel",
+            )
         if a.channel != old["channel"]:
             check(
                 a.action == "update"
@@ -238,6 +246,29 @@ def panel(a, p):
             ),
             "panel / astrapanel",
         )
+    if not p.apt:
+        pool = Path("/etc/php-fpm.d/astrastack.conf")
+        text = f"""[astrastack]
+user = nginx
+group = nginx
+listen = {p.sock}
+listen.owner = nginx
+listen.group = nginx
+listen.mode = 0660
+pm = ondemand
+pm.max_children = 9
+pm.process_idle_timeout = 10s
+pm.max_requests = 200
+"""
+        check(not pool.exists() or pool.read_text() == text, pool)
+        if not pool.exists():
+            write(pool, text, 0o644)
+            try:
+                run("php-fpm", "-t")
+                run("systemctl", "reload", "php-fpm")
+            except BaseException:
+                pool.unlink()
+                raise
     archive = asset("pterodactyl/panel", tag, "panel.tar.gz", sha)
     composer = asset(
         "composer/composer",
@@ -287,7 +318,22 @@ def panel(a, p):
             p.bin,
             *args,
             cwd=at,
-            env={**os.environ, "COMPOSER_HOME": str(stage / ".composer")},
+            env={
+                **{
+                    k: v
+                    for k, v in os.environ.items()
+                    if k.lower()
+                    in (
+                        "lang",
+                        "path",
+                        "http_proxy",
+                        "https_proxy",
+                        "no_proxy",
+                        "ssl_cert_file",
+                    )
+                },
+                "COMPOSER_HOME": str(stage / ".composer"),
+            },
         )
 
     php(
@@ -313,7 +359,20 @@ def panel(a, p):
         try:
             run("systemctl", "stop", "pteroq")
             snapshots.snapshot(a.dest, ["panel", "db"])
-            run("cp", "-a", str(PANEL / "storage") + "/.", stage / "storage")
+            check(
+                (PANEL / "storage").is_dir() and not (PANEL / "storage").is_symlink(),
+                PANEL / "storage",
+            )
+            run(
+                "runuser",
+                "-u",
+                p.user,
+                "--",
+                "cp",
+                "-a",
+                str(PANEL / "storage") + "/.",
+                stage / "storage",
+            )
             php(stage, "artisan", "down")
         except BaseException:
             php(PANEL, "artisan", "up")
@@ -323,14 +382,41 @@ def panel(a, p):
     if not old or (old["channel"] == a.channel and a.action == "update"):
         migration.append("--seed")
     if a.action != "repair":
-        php(stage, "artisan", *migration)
+        try:
+            php(stage, "artisan", *migration)
+        except BaseException:
+            print(
+                tr(
+                    "Migration failed. Check database and recover from the snapshot before serving traffic.",
+                    "Ошибка миграции. Проверьте базу и восстановите копию до возобновления работы.",
+                    "Помилка міграції. Перевірте базу й відновіть копію перед відновленням роботи.",
+                ),
+                stage,
+            )
+            raise
     if old:
-        PANEL.rename(PANEL.with_name("pterodactyl.previous-" + str(time.time_ns())))
-    stage.rename(PANEL)
+        previous = PANEL.rename(
+            PANEL.with_name("pterodactyl.previous-" + str(time.time_ns()))
+        )
+    try:
+        stage.rename(PANEL)
+    except BaseException:
+        if old:
+            previous.rename(PANEL)
+        raise
     PANEL.chmod(0o755)
     if not p.apt:
         run("restorecon", "-R", PANEL)
-        run("setsebool", "-P", "httpd_can_network_connect", "on")
+        if run("getenforce") != "Disabled":
+            run("setsebool", "-P", "httpd_can_network_connect", "on")
+            run(
+                "chcon",
+                "-R",
+                "-t",
+                "httpd_sys_rw_content_t",
+                PANEL / "storage",
+                PANEL / "bootstrap/cache",
+            )
     write(QUEUE, worker(p), 0o644)
     write(
         CRON,

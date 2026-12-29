@@ -2,11 +2,11 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 HOME = Path("/var/lib/astrastack")
@@ -56,6 +56,7 @@ def private(path):
 def run(*argv, data=None, out=subprocess.PIPE, cwd=None, ok=(0,), env=None):
     p = subprocess.run(
         argv,
+        check=False,
         stdout=out,
         stderr=subprocess.PIPE,
         input=data,

@@ -1,11 +1,11 @@
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
-import time
 import tempfile
+import time
+from pathlib import Path
 
 from common import BIN, PANEL, UNITS, check, config, digest, private, run, tr, write
 
@@ -29,9 +29,11 @@ def secure(path):
 
 def manifest(folder):
     result = {}
-    for root, dirs, files in os.walk(
-        folder, onerror=lambda e: (_ for _ in ()).throw(e)
-    ):
+
+    def fail(error):
+        raise error
+
+    for root, dirs, files in os.walk(folder, onerror=fail):
         for n in sorted(dirs + files):
             p = Path(root) / n
             key = str(p.relative_to(folder))
@@ -87,6 +89,7 @@ def snapshot(dest, parts, db=DB, games=DATA, keep=7):
     tmp = Path(tempfile.mkdtemp(prefix=".partial-", dir=dest))
     if "db" in parts:
         with (tmp / "db.sql").open("x") as f:
+            os.fchmod(f.fileno(), 0o600)
             run(
                 "mariadb-dump" if shutil.which("mariadb-dump") else "mysqldump",
                 "--single-transaction",
@@ -138,6 +141,7 @@ def restore(folder, target, newdb):
             p = subprocess.run(
                 ["mariadb", "--binary-mode", newdb],
                 stdin=sql,
+                check=False,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -146,6 +150,15 @@ def restore(folder, target, newdb):
 
 def schedule(a):
     check(BIN.exists(), BIN)
+    for suffix in ["timer", "service"]:
+        path = UNITS / ("astrastack-backup." + suffix)
+        check(
+            not path.exists() or "Description=AstraStack backup" in path.read_text(),
+            path,
+        )
+    if a.period == "off":
+        run("systemctl", "disable", "--now", "astrastack-backup.timer")
+        return
     for path in [a.dest, a.games]:
         check(re.fullmatch("/[A-Za-z0-9_./-]+", str(path)), path)
     secure(a.dest)

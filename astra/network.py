@@ -1,13 +1,26 @@
 import ipaddress
-from pathlib import Path
 import re
 import socket
+import sys
 import tempfile
+import time
+from pathlib import Path
 
-from common import UNITS, Stop, active, asset, check, run, tr, validate_domain, write
 import guard
-from packages import Plan, RELEASE
 import system
+from common import (
+    BIN,
+    UNITS,
+    Stop,
+    active,
+    asset,
+    check,
+    run,
+    tr,
+    validate_domain,
+    write,
+)
+from packages import RELEASE, Plan
 
 HOSTS = {
     "discord": ["discord.com", "gateway.discord.gg", "cdn.discordapp.com"],
@@ -179,6 +192,8 @@ def zap(a):
         or ("AstraStack HTTPS" in ZUNIT.read_text() and not active(ZUNIT.name)),
         ZUNIT,
     )
+    hook = BIN.resolve().parent / "astra/hooks.py"
+    check(hook.is_file(), "astrastack setup")
     a.action, a.components = "install", "zapret2"
     p = Plan(a)
     p.packages_apply()
@@ -189,7 +204,7 @@ def zap(a):
     run(*args, "--dry-run")
     rules = zap_nft(domains)
     run("nft", "-c", "-f", "-", data=rules)
-    write(ZDIR / "output.nft", rules)
+
     write(
         ZUNIT,
         f"""[Unit]
@@ -199,8 +214,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart={" ".join(args)}
-ExecStartPost=/usr/sbin/nft -f {ZDIR}/output.nft
-ExecStopPost=-/usr/sbin/nft delete table inet astrastack_web
+RuntimeDirectory=astrastack-web
+ExecStartPost={sys.executable} -IB {hook} web start
+ExecStopPost={sys.executable} -IB {hook} web stop
 NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
@@ -221,7 +237,7 @@ def cache_files():
         for p in root.glob("*.deb")
         if p.is_file()
         and not p.is_symlink()
-        and p.stat().st_mtime < __import__("time").time() - 30 * 86400
+        and p.stat().st_mtime < time.time() - 30 * 86400
     )
 
 

@@ -1,18 +1,18 @@
 import argparse
 import os
-from pathlib import Path
 import shutil
 import sys
 import termios
-import tty
 import time
+import tty
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as c
-from common import HOME, BIN, tr, check, Stop, run, write, numbered
 import packages as pk
 import snapshots
 import stack
+from common import BIN, HOME, Stop, check, numbered, run, tr, write
 
 LANGFILE = (
     Path("/etc/astrastack/language")
@@ -34,6 +34,25 @@ def labels():
     )
 
 
+def options(names, en, ru, uk):
+    return dict(zip(names.split(), tr(en, ru, uk).split("|")))
+
+
+def question(label, default=""):
+    return (
+        input(label + (" [" + str(default) + "]" if default else "") + " > ").strip()
+        or default
+    )
+
+
+def heading(text):
+    return (
+        "\033[1;38;5;117m" + text + "\033[0m"
+        if sys.stdout.isatty() and "NO_COLOR" not in os.environ
+        else text
+    )
+
+
 def choose(title, options):
     items = list(options)
     cursor = 0
@@ -43,12 +62,27 @@ def choose(title, options):
     while True:
         print(
             ("\033[2J\033[H" if interactive else "")
-            + "AstraStack   /   "
+            + heading("  AstraStack")
+            + "   /   "
             + title
-            + "   ↑ ↓  Enter  ·  q"
         )
+        print("  " + "─" * 48)
         for i, key in enumerate(items):
-            print(" ›" if cursor == i else "  ", str(i + 1).rjust(2), options[key])
+            row = (
+                (" › " if cursor == i else "   ")
+                + str(i + 1).rjust(2)
+                + " "
+                + options[key]
+            )
+            print(heading(row) if cursor == i else row)
+        print("  " + "─" * 48)
+        print(
+            "  ↑ ↓   Enter   ·   1–"
+            + str(len(items))
+            + "   ·   q "
+            + tr("exit", "выход", "вихід"),
+            flush=True,
+        )
         if interactive:
             fd = sys.stdin.fileno()
             mode = termios.tcgetattr(fd)
@@ -74,11 +108,12 @@ def choose(title, options):
             return items[int(k) - 1]
 
 
-def language():
+def language(save=True):
     c.LANG = choose(
         "Язык · Мова · Language", {"ru": "Русский", "uk": "Українська", "en": "English"}
     )
-    write(LANGFILE, c.LANG + "\n", 0o644)
+    if save:
+        write(LANGFILE, c.LANG + "\n", 0o644)
 
 
 def menu(a):
@@ -101,12 +136,23 @@ def menu(a):
             "php",
         ):
             a.channel = choose(
-                "Panel", {k: pk.RELEASE[k][0] for k in ["v1", "v2", "beta"]}
+                "Panel",
+                {
+                    "v1": pk.RELEASE["v1"][0]
+                    + " · "
+                    + tr("Default", "По умолчанию", "Типово"),
+                    "v2": pk.RELEASE["v2"][0]
+                    + " · "
+                    + tr("Stable", "Стабильная", "Стабільна"),
+                    "beta": pk.RELEASE["beta"][0]
+                    + " · "
+                    + tr("Test only", "Только для тестов", "Лише для тестів"),
+                },
             )
         if (
             a.action == "install"
             and a.components in ("full", "panel")
-            and not stack.STATE.exists()
+            and (os.geteuid() != 0 or not stack.STATE.exists())
         ):
             a.domain = input(tr("Domain", "Домен", "Домен") + " > ")
             a.tls = choose(
@@ -131,40 +177,115 @@ def menu(a):
     if a.action == "system":
         a.components = choose(
             labels()["system"],
-            {
-                x: x
-                for x in [
-                    "dns",
-                    "timezone",
-                    "ssh",
-                    "swap",
-                    "tuning",
-                    "firewall",
-                    "updates",
-                    "fail2ban",
-                ]
-            },
+            options(
+                "dns timezone ssh swap tuning firewall updates fail2ban",
+                "DNS resolver|Time zone|SSH hardening|Swap|Socket buffers|Host firewall|Package index updates|Fail2Ban",
+                "DNS-сервер|Часовой пояс|Защита SSH|Подкачка|Сетевые буферы|Межсетевой экран|Обновление индекса пакетов|Fail2Ban",
+                "DNS-сервер|Часовий пояс|Захист SSH|Підкачка|Мережеві буфери|Мережевий екран|Оновлення індексу пакунків|Fail2Ban",
+            ),
         )
+        if a.components == "dns":
+            a.resolver = choose(
+                "DNS", {"yandex": "Yandex DNS", "quad9": "Quad9", "google": "Google"}
+            )
+        if a.components == "timezone":
+            a.zone = question("Europe/Kyiv · UTC", "UTC")
+        if a.components == "swap":
+            a.swap = numbered(question("GiB", "2"), 1, 32)
+        if a.components in ("firewall", "ssh", "fail2ban"):
+            a.ssh_port = numbered(
+                question("SSH", os.getenv("SSH_CONNECTION", "22").split()[-1]), 1, 65535
+            )
     if a.action == "guard":
         a.mode = choose(
-            labels()["guard"], {x: x for x in ["monitor", "filter", "stats", "detach"]}
+            labels()["guard"],
+            options(
+                "monitor filter stats detach",
+                "Monitor|Filter|Statistics|Detach",
+                "Наблюдение|Фильтрация|Статистика|Отключить",
+                "Спостереження|Фільтрація|Статистика|Вимкнути",
+            ),
         )
         if a.mode in ("filter", "monitor"):
-            a.interface = input(tr("Interface", "Интерфейс", "Інтерфейс") + " > ")
-            a.ports = input("UDP [7777] > ") or "7777"
+            a.interface = question(tr("Interface", "Интерфейс", "Інтерфейс"))
+            a.ports = question("UDP", "7777")
+            a.pps = question(
+                tr("Packets per IP/s", "Пакетов на IP/с", "Пакетів на IP/с"), "1000"
+            )
+            a.handshakes = question("LiteNetLib ConnectRequest / IP / s", "60")
+            a.allow = question(tr("Allow IPv4", "Разрешить IPv4", "Дозволити IPv4"))
+            a.deny = question(tr("Deny IPv4", "Запретить IPv4", "Заборонити IPv4"))
             if a.mode == "filter":
-                a.enable_filter = input("FILTER > ") == "FILTER"
+                a.enable_filter = (
+                    question(
+                        tr(
+                            "Enable dropping",
+                            "Включить отбрасывание",
+                            "Увімкнути відкидання",
+                        )
+                        + " · FILTER"
+                    )
+                    == "FILTER"
+                )
     if a.action == "zapret":
-        a.mode = choose("Zapret2", {x: x for x in ("enable", "disable")})
-    if a.action == "restore":
-        a.source = Path(
-            input(tr("Snapshot path", "Путь к копии", "Шлях до копії") + " > ")
+        a.mode = choose(
+            "Zapret2",
+            options(
+                "disable enable",
+                "Disable|Enable",
+                "Отключить|Включить",
+                "Вимкнути|Увімкнути",
+            ),
         )
+    if a.action == "connect" or (a.action == "zapret" and a.mode == "enable"):
+        a.services = question(tr("Services", "Сервисы", "Сервіси"), a.services)
+        a.extra = question(tr("Additional domains", "Другие домены", "Інші домени"))
+        if a.action == "connect":
+            a.container = question(
+                tr(
+                    "Optional container",
+                    "Контейнер при необходимости",
+                    "Контейнер за потреби",
+                )
+            )
+    if a.action == "restore":
+        a.source = Path(question(tr("Snapshot path", "Путь к копии", "Шлях до копії")))
+        target = choose(
+            labels()["restore"],
+            options(
+                "verify files db both",
+                "Verify only|New directory|New database|Both",
+                "Только проверка|Новый каталог|Новая база|Каталог и база",
+                "Лише перевірка|Новий каталог|Нова база|Каталог і база",
+            ),
+        )
+        if target in ("files", "both"):
+            a.target = Path(
+                question(tr("New directory", "Новый каталог", "Новий каталог"))
+            )
+        if target in ("db", "both"):
+            a.new_db = question(tr("New database", "Новая база", "Нова база"))
+        if target != "verify":
+            a.confirm = question("RESTORE")
     if a.action in ("backup", "schedule"):
-        a.dest = Path(input(f"[{a.dest}] > ") or a.dest)
-        a.parts = input(f"[{a.parts}] > ") or a.parts
-    if a.action == "system" and a.components == "timezone":
-        a.zone = input("Europe/Kyiv · UTC > ") or "UTC"
+        a.dest = Path(question(tr("Directory", "Каталог", "Каталог"), a.dest))
+        a.parts = question(tr("Components", "Компоненты", "Компоненти"), a.parts)
+        if "games" in a.parts:
+            a.games = Path(
+                question(tr("Game data", "Данные игр", "Дані ігор"), a.games)
+            )
+        if "db" in a.parts:
+            a.db = question("MariaDB", a.db)
+        if a.action == "schedule":
+            a.period = choose(
+                labels()["schedule"],
+                options(
+                    "daily weekly off",
+                    "Daily|Weekly|Off",
+                    "Ежедневно|Еженедельно|Отключить",
+                    "Щодня|Щотижня|Вимкнути",
+                ),
+            )
     a.apply = not a.dry_run
 
 
@@ -218,6 +339,10 @@ def parse(argv):
         property=6, keep=7, pps=1000, handshakes=60, swap=2, **{"ssh-port": 22}
     ).items():
         p.add_argument("--" + flag, default=value, type=int)
+    if "--lang" in argv:
+        i = argv.index("--lang") + 1
+        if i < len(argv) and argv[i] in c.INDEX:
+            c.LANG = argv[i]
     a = p.parse_intermixed_args(argv)
     if a.lang:
         c.LANG = a.lang
@@ -247,7 +372,7 @@ def parse(argv):
             "astrastack guard --mode monitor|filter|stats|detach --interface eth0 --ports 7777,7778 --pps 1000 --handshakes 60 --allow IP --deny IP --enable-filter"
         )
         print(
-            "astrastack backup|schedule --dest PATH --parts panel,db,node,games --games PATH --db panel --keep 7 --period daily|weekly"
+            "astrastack backup|schedule --dest PATH --parts panel,db,node,games --games PATH --db panel --keep 7 --period daily|weekly|off"
         )
         print(
             "astrastack restore --source PATH [--target PATH --new-db NAME --confirm RESTORE]"
@@ -256,25 +381,27 @@ def parse(argv):
             "astrastack zapret --mode enable|disable --services discord,telegram,github,docker --extra FQDN --strategy split|disorder"
         )
         print(
-            "astrastack connect [--container NAME] [--extra FQDN]\n--lang ru|uk|en   --dry-run   --apply --yes"
+            "astrastack connect [--container NAME] [--extra FQDN] [--telegram-ip IPv4]\n--lang ru|uk|en   --dry-run   --apply --yes"
         )
         raise SystemExit()
     if not a.action:
         if not a.lang and not LANGFILE.is_file():
-            language()
+            language(not a.dry_run)
         menu(a)
     if (
         os.geteuid() == 0
         and stack.STATE.exists()
-        and a.action == "install"
+        and a.action in ("install", "update", "repair")
         and ("panel" in a.components.split(",") or a.components == "full")
     ):
-        a.tls = c.config(stack.STATE)["tls"]
+        state = c.config(stack.STATE)
+        a.tls = state["tls"]
+        a.domain = state["domain"]
     if not a.channel:
         a.channel = (
             c.config(stack.STATE).get("channel", "v1") if os.geteuid() == 0 else "v1"
         )
-    check(a.period in ["daily", "weekly"], "--period")
+    check(a.period in ["daily", "weekly", "off"], "--period")
     numbered(a.keep, 1, 10000)
     return a
 
@@ -339,8 +466,16 @@ def main():
                 print("→", a.dest)
         if "wings" in p.components:
             print("Wings", pk.RELEASE["wings"][0], stack.WINGS)
-        if os.geteuid() == 0 or a.domain:
+        if os.geteuid() == 0 and (
+            "panel" not in p.components
+            or a.domain
+            or stack.STATE.exists()
+            or a.apply
+            or a.action != "install"
+        ):
             stack.validate(a, p)
+        elif a.domain:
+            c.validate_domain(a.domain)
         task = lambda: stack.apply(a, p)
     elif op == "setup":
         print(BIN)
@@ -366,6 +501,7 @@ def main():
         task = network.plan(a)
         if not task:
             return
+    sys.stdout.flush()
     if a.dry_run or not a.apply:
         print(tr("Preview only", "Только план", "Лише план"), "· --apply")
         return
@@ -373,9 +509,9 @@ def main():
         check(
             input(
                 tr("Apply changes?", "Применить изменения?", "Застосувати зміни?")
-                + " [yes/N] "
-            )
-            == "yes",
+                + tr(" [yes/N] ", " [да/Нет] ", " [так/Ні] ")
+            ).lower()
+            in ("yes", tr("yes", "да", "так")),
             "yes",
         )
     with c.lock():

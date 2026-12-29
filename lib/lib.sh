@@ -317,12 +317,14 @@ valid_hostname() {
 }
 
 check_install_settings() {
-  [ -f "$INSTALL_SETTINGS" ] && [ ! -L "$INSTALL_SETTINGS" ] && [ -O "$INSTALL_SETTINGS" ] &&
+  if [ -f "$INSTALL_SETTINGS" ] && [ ! -L "$INSTALL_SETTINGS" ] && [ -O "$INSTALL_SETTINGS" ] &&
     [[ "$(stat -c %a "$INSTALL_SETTINGS")" =~ ^[46]00$ ]] &&
-    [ "$(stat -c %s "$INSTALL_SETTINGS")" -le 4096 ] || {
+    [ "$(stat -c %s "$INSTALL_SETTINGS")" -le 4096 ]; then
+    return 0
+  else
     error "INSTALL_SETTINGS must be a regular file owned by root with mode 400 or 600 (maximum 4096 bytes)."
     return 1
-  }
+  fi
 }
 
 load_install_settings() {

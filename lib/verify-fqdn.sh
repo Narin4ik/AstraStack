@@ -37,7 +37,7 @@ if ! fn_exists lib_loaded; then
 fi
 
 CHECKIP_URL="https://checkip.pterodactyl-installer.se"
-DNS_SERVER="8.8.8.8"
+DNS_SERVER="${DNS_SERVER:-77.88.8.8}"
 
 # exit with error status code if user is not root
 if [[ $EUID -ne 0 ]]; then
@@ -85,8 +85,10 @@ confirm() {
 dns_verify() {
   output "Resolving DNS for $fqdn"
   ip=$(curl -4 -fsSL "$CHECKIP_URL")
-  dns_record=$(dig +short @$DNS_SERVER "$fqdn" | tail -n1)
-  [ -n "$ip" ] && [ -n "$dns_record" ] && [ "$ip" == "$dns_record" ] || fail
+  dns_record=$(dig +short "@$DNS_SERVER" "$fqdn" | tail -n1)
+  if [ -z "$ip" ] || [ -z "$dns_record" ] || [ "$ip" != "$dns_record" ]; then
+    fail
+  fi
   output "DNS verified!"
 }
 

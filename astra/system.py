@@ -1,13 +1,13 @@
-import sys
 import ipaddress
 import json
 import os
-from pathlib import Path
 import re
 import shutil
+import sys
 import time
+from pathlib import Path
 
-from common import BIN, HOME, UNITS, active, check, config, numbered, run, write, tr
+from common import BIN, HOME, UNITS, active, check, config, numbered, run, tr, write
 from packages import detect
 
 DNS = {
@@ -158,11 +158,14 @@ def apply(a):
                 "Потрібен інтерактивний термінал",
             ),
         )
+        check("swap" not in changes, "system swap")
         write(JOURNAL, "{}")
         run(
             "systemd-run",
             "--unit=" + TIMER,
             "--on-active=180s",
+            "--property=Restart=on-failure",
+            "--property=RestartSec=15s",
             BIN,
             "rollback",
             "--apply",
@@ -209,7 +212,7 @@ def apply(a):
                         "of=" + str(SWAP),
                         "bs=1M",
                         f"count={a.swap * 1024}",
-                        "oflag=excl",
+                        "conv=excl",
                     )
                     SWAP.chmod(0o600)
                     run("mkswap", SWAP)

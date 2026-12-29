@@ -1,11 +1,12 @@
 import ipaddress
 import json
-from pathlib import Path
 import re
 import shutil
+import sys
 import sysconfig
+from pathlib import Path
 
-from common import BASE, HOME, UNITS, BIN, check, numbered, run, write
+from common import BASE, BIN, HOME, UNITS, check, numbered, run, write
 from packages import Plan
 
 DIR = HOME / "guard"
@@ -81,6 +82,7 @@ def guard(a):
         return
     header, nft = policy(a)
     check(BIN.exists() and (Path("/sys/class/net") / a.interface).exists(), a.interface)
+    check(not PIN.exists(), PIN)
     if UNIT.exists():
         check(not PIN.exists() and "AstraStack ingress" in UNIT.read_text(), UNIT)
     a.action, a.components = "install", "xdp"
@@ -89,6 +91,8 @@ def guard(a):
     compile_program(DIR, header)
     write(DIR / "game.nft", nft)
     run("nft", "-c", "-f", DIR / "game.nft")
+    hook = BIN.resolve().parent / "astra/hooks.py"
+    check(hook.is_file(), "astrastack setup")
     bp = shutil.which("bpftool")
     check(bp, "bpftool")
     write(
@@ -100,18 +104,8 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStartPre=/usr/bin/mkdir {PIN}
-ExecStartPre=/usr/bin/mkdir {PIN}/maps
-ExecStartPre={bp} prog load {DIR}/ingress.o {PIN}/xdp type xdp pinmaps {PIN}/maps
-ExecStartPre=/usr/sbin/nft -f {DIR}/game.nft
-ExecStart={DIR}/link attach {a.interface} {PIN}/xdp
-ExecStop={DIR}/link detach {a.interface} {PIN}/xdp
-ExecStopPost=-/usr/sbin/nft delete table inet {TABLE}
-ExecStopPost=-/usr/bin/unlink {PIN}/maps/metrics
-ExecStopPost=-/usr/bin/unlink {PIN}/maps/sources
-ExecStopPost=-/usr/bin/unlink {PIN}/xdp
-ExecStopPost=-/usr/bin/rmdir {PIN}/maps
-ExecStopPost=-/usr/bin/rmdir {PIN}
+ExecStart={sys.executable} -IB {hook} ingress start {a.interface}
+ExecStop={sys.executable} -IB {hook} ingress stop {a.interface}
 [Install]
 WantedBy=multi-user.target
 """,
