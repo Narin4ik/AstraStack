@@ -9,7 +9,9 @@ import common
 import guard
 import hooks
 import main
+import network
 import packages
+import snapshots
 
 
 class Ownership(unittest.TestCase):
@@ -73,3 +75,28 @@ class Ownership(unittest.TestCase):
         with self.assertRaises(common.Stop) as err:
             common.run("/bin/false", "secret-password", data="secret-password")
         self.assertNotIn("secret-password", str(err.exception))
+
+    def test_backup_auto_selection(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(snapshots, "PANEL", Path(tmp)),
+            patch.object(snapshots, "NODE", Path(tmp) / "node"),
+        ):
+            self.assertEqual(snapshots.detect_parts(Path(tmp) / "missing"), "panel,db")
+            snapshots.NODE.mkdir()
+            self.assertEqual(snapshots.detect_parts(Path(tmp)), "panel,db,node,games")
+
+    def test_status_covers_components(self):
+        plan = packages.Plan(main.parse(["status"]), ("debian", "13"))
+        self.assertEqual(set(plan.selected), set(packages.OPTIONS))
+
+    def test_clean_requires_preview_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.deb"
+            later = Path(tmp) / "later.deb"
+            first.touch()
+            later.touch()
+            with patch.object(network, "cache_files", return_value=[first, later]):
+                network.clean([first])
+            self.assertFalse(first.exists())
+            self.assertTrue(later.exists())

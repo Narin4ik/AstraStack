@@ -21,7 +21,14 @@ esac
 SCRIPT
 chmod +x /usr/local/bin/systemctl
 ./astrastack setup --apply --yes
-astrastack --lang ru install "$selection" --domain panel.example.org --tls http --channel "$channel" --apply --yes
+tls=(--tls http)
+url=(http://127.0.0.1/ -H 'Host: panel.example.org')
+if grep -q 'VERSION_ID="24.04"' /etc/os-release; then
+  openssl req -newkey rsa:2048 -nodes -x509 -days 1 -subj /CN=panel.example.org -addext subjectAltName=DNS:panel.example.org -keyout /root/test.key -out /root/test.pem
+  tls=(--tls custom --cert /root/test.pem --key /root/test.key)
+  url=(--resolve panel.example.org:443:127.0.0.1 --cacert /root/test.pem https://panel.example.org/)
+fi
+astrastack --lang ru install "$selection" --domain panel.example.org "${tls[@]}" --channel "$channel" --apply --yes
 key=$(sha256sum /var/www/pterodactyl/.env)
 astrastack --lang uk install "$selection" --channel "$channel" --apply --yes
 [[ $(sha256sum /var/www/pterodactyl/.env) == "$key" ]]
@@ -34,7 +41,7 @@ if [[ $selection == full ]]; then
 fi
 check_panel() {
   nginx -t
-  [[ $(curl -sS -o /dev/null -w "%{http_code}" -H "Host: panel.example.org" http://127.0.0.1/) == 200 ]]
+  [[ $(curl -qsS --noproxy "*" -o /dev/null -w "%{http_code}" "${url[@]}") == 200 ]]
   mariadb -Nse 'SELECT COUNT(*) FROM panel.migrations'
 }
 check_panel
@@ -54,8 +61,15 @@ echo fixture >/var/lib/pterodactyl/volumes/game/save
 echo fixture >/etc/pterodactyl/test
 astrastack backup --dest /root/backups --apply --yes
 astrastack restore --source /root/backups/20*
+[[ ! -e /root/restore ]]
+if astrastack restore --source /root/backups/20* --new-db testrestore --target /root/restore --apply --yes; then exit 1; fi
+[[ ! -e /root/restore ]]
 astrastack restore --source /root/backups/20* --new-db testrestore --target /root/restore --confirm RESTORE --apply --yes
 cmp /root/restore/games/game/save /var/lib/pterodactyl/volumes/game/save
 cmp /root/restore/node/test /etc/pterodactyl/test
 cmp /root/restore/panel/.env /var/www/pterodactyl/.env
 [[ $(mariadb -Nse 'SELECT COUNT(*) FROM testrestore.migrations') == "$(mariadb -Nse 'SELECT COUNT(*) FROM panel.migrations')" ]]
+
+for save in /root/backups/20*/games/game/save; do echo corruption >>"$save"; done
+if astrastack restore --source /root/backups/20*; then exit 1; fi
+grep -qx fixture /var/lib/pterodactyl/volumes/game/save

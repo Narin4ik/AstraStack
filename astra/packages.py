@@ -1,7 +1,7 @@
 import os
-import tempfile
 import platform
 import shutil
+import tempfile
 from pathlib import Path
 
 from common import BASE, check, config, run, write
@@ -15,7 +15,7 @@ SYSTEMS = {
     "almalinux": ["8", "9", "10"],
 }
 ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
-OPTIONS = "nginx mariadb redis php docker certbot panel wings tools netdata fail2ban zapret2 xdp".split()
+OPTIONS = "nginx mariadb redis php docker certbot panel wings tools netdata fail2ban nftables zapret2 xdp".split()
 
 
 def detect():
@@ -64,6 +64,8 @@ class Plan:
             (FULL if a.components == "full" else a.components).split(",")
         )
         check(self.components <= set(OPTIONS), "--components")
+        if a.components == "full" and a.action in ("status", "diagnostics"):
+            self.components = set(OPTIONS)
         if a.action == "install":
             if "panel" in self.components:
                 self.components.update(["nginx", "php", "mariadb", "redis"])
@@ -120,6 +122,7 @@ class Plan:
             "wings": ["curl", "ca-certificates"],
             "netdata": ["netdata"],
             "fail2ban": ["fail2ban"],
+            "nftables": ["nftables"],
             "tools": [
                 "curl",
                 "bind9-dnsutils" if self.apt else "bind-utils",

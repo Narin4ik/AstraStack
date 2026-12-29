@@ -15,6 +15,17 @@ NODE = Path("/etc/pterodactyl")
 DB = "panel"
 
 
+def detect_parts(games):
+    parts = []
+    if PANEL.is_dir():
+        parts.extend(["panel", "db"])
+    if NODE.is_dir():
+        parts.append("node")
+    if games.is_dir():
+        parts.append("games")
+    return ",".join(parts) or "panel,db,node,games"
+
+
 def dbname(name):
     check(re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,47}", name), "--db")
     return name
@@ -125,15 +136,29 @@ def snapshot(dest, parts, db=DB, games=DATA, keep=7):
 
 def restore(folder, target, newdb):
     m = verify(folder)
+    if newdb:
+        check(
+            dbname(newdb) != m["db"]
+            and (folder / "db.sql").is_file()
+            and not (folder / "db.sql").is_symlink(),
+            "--new-db",
+        )
     if target:
+        check(
+            any(
+                (folder / n).is_dir() and not (folder / n).is_symlink()
+                for n in ("panel", "node", "games")
+            ),
+            "--target",
+        )
         secure(target)
         check(not target.exists() and folder not in target.parents, target)
         target.mkdir(mode=0o700)
         for n in ("panel", "node", "games"):
             if (folder / n).exists():
+                check((folder / n).is_dir() and not (folder / n).is_symlink(), n)
                 run("cp", "-a", "--reflink=auto", "--", folder / n, target / n)
     if newdb:
-        check(newdb != m["db"] and (folder / "db.sql").is_file(), "--new-db")
         run("mariadb", data=f"CREATE DATABASE `{dbname(newdb)}`;")
         with (folder / "db.sql").open() as sql:
             import subprocess

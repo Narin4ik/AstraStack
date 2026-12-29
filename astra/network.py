@@ -231,10 +231,14 @@ WantedBy=multi-user.target
 
 
 def cache_files():
-    root = Path("/var/cache/apt/archives")
     return sorted(
         p
-        for p in root.glob("*.deb")
+        for root, pattern in [
+            (Path("/var/cache/apt/archives"), "*.deb"),
+            (Path("/var/cache/dnf"), "*/packages/*.rpm"),
+        ]
+        for p in root.glob(pattern)
+        if p.resolve() == p
         if p.is_file()
         and not p.is_symlink()
         and p.stat().st_mtime < time.time() - 30 * 86400
@@ -277,6 +281,6 @@ def plan(a):
         return system.rollback
     if a.action == "clean":
         files = cache_files()
-        print(len(files), "*.deb > 30d", *files, sep="\n")
+        print(len(files), "*.deb / *.rpm > 30d", *files, sep="\n")
         return lambda: clean(files)
     raise Stop(a.action)

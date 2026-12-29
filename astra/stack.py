@@ -158,9 +158,21 @@ WantedBy=multi-user.target
 def validate(a, p):
     if "wings" in p.components and a.action != "install":
         check((HOME / "wings.sha").is_file(), WINGS)
-    if "wings" in p.components and (WINGS.exists() or WUNIT.exists()):
+    if "wings" in p.components and (
+        WINGS.exists() or WUNIT.exists() or WINGS.is_symlink() or WUNIT.is_symlink()
+    ):
         check(
-            (HOME / "wings.sha").exists() and WUNIT.exists() and not WINGS.is_symlink(),
+            not WUNIT.is_symlink()
+            and (
+                not WUNIT.exists()
+                or "ExecStart=/usr/local/bin/wings\n" in WUNIT.read_text()
+            ),
+            WUNIT,
+        )
+        check(
+            (HOME / "wings.sha").exists()
+            and (WUNIT.exists() or a.action == "repair")
+            and not WINGS.is_symlink(),
             WINGS,
         )
         if WINGS.exists() and a.action != "repair":
@@ -202,12 +214,19 @@ def validate(a, p):
             )
             if old["channel"] == "v1":
                 check(old["version"] == RELEASE["v1"][0], "update --channel v1")
-        if a.action == "update":
+        if (
+            a.action == "update"
+            and old["channel"] == a.channel
+            and old["version"] != RELEASE[a.channel][0]
+        ):
+            check(a.channel in ("v1", "v2"), "beta")
+            check(re.fullmatch(r"v[12][.]\d+[.]\d+", old["version"]), "version")
+
+            def numbers(tag):
+                return tuple(map(int, tag[1:].split(".")))
+
             check(
-                old["version"] == RELEASE[a.channel][0]
-                or a.channel == "v2"
-                or a.channel == "v1",
-                "beta",
+                numbers(old["version"]) < numbers(RELEASE[a.channel][0]), old["version"]
             )
     else:
         check(a.action == "install", "install")
@@ -507,7 +526,7 @@ def apply(a, p):
 
         network.install_zap(a, p)
     for c in p.selected:
-        if c in ("panel", "wings", "tools", "xdp", "zapret2"):
+        if c in ("panel", "wings", "tools", "nftables", "xdp", "zapret2"):
             continue
         if a.action != "update":
             run("systemctl", "enable", "--now", p.units[c])

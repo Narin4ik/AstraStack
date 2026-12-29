@@ -269,7 +269,10 @@ def menu(a):
             a.confirm = question("RESTORE")
     if a.action in ("backup", "schedule"):
         a.dest = Path(question(tr("Directory", "Каталог", "Каталог"), a.dest))
-        a.parts = question(tr("Components", "Компоненты", "Компоненти"), a.parts)
+        a.parts = question(
+            tr("Components", "Компоненты", "Компоненти"),
+            snapshots.detect_parts(a.games) if a.parts == "auto" else a.parts,
+        )
         if "games" in a.parts:
             a.games = Path(
                 question(tr("Game data", "Данные игр", "Дані ігор"), a.games)
@@ -313,7 +316,7 @@ def parse(argv):
         cert="",
         key="",
         major="",
-        parts="panel,db,node,games",
+        parts="auto",
         db="panel",
         period="daily",
         mode="monitor",
@@ -424,7 +427,12 @@ def status(a, p):
             c.config(stack.STATE).get("version", "?") if os.geteuid() == 0 else "",
         )
     if "wings" in p.components:
-        print(stack.WINGS, stack.WINGS.exists(), stack.NODE, stack.NODE.exists())
+        print(
+            stack.WINGS,
+            stack.WINGS.exists(),
+            stack.NODE,
+            stack.NODE.exists() if os.geteuid() == 0 else "?",
+        )
     if a.action == "diagnostics":
         print("GiB", shutil.disk_usage("/").free >> 30, "load", os.getloadavg())
         for cmd in [
@@ -481,6 +489,8 @@ def main():
         print(BIN)
         task = c.install_cli
     elif op in ("backup", "schedule"):
+        if a.parts == "auto" and not (op == "schedule" and a.period == "off"):
+            a.parts = snapshots.detect_parts(a.games)
         print(a.parts, "→", a.dest, a.period if op == "schedule" else "", a.keep)
         task = lambda: (
             snapshots.schedule(a)
@@ -490,10 +500,13 @@ def main():
     elif op == "restore":
         check(a.source, "--source")
         snapshots.verify(a.source)
-        print("SHA256 ✓", a.source, "→", a.target, a.new_db)
+        print("SHA256 ✓", a.source)
+        if a.target or a.new_db:
+            print("→", a.target or "", a.new_db)
         if not a.target and not a.new_db:
             return
-        check(a.confirm == "RESTORE", "--confirm RESTORE")
+        if a.apply and not a.dry_run:
+            check(a.confirm == "RESTORE", "--confirm RESTORE")
         task = lambda: snapshots.restore(a.source, a.target, a.new_db)
     else:
         import network
@@ -517,7 +530,17 @@ def main():
     with c.lock():
         audit = HOME / "actions.log"
         with audit.open("a") as f:
-            f.write(f"{int(time.time())} {op} start\n")
+            scope = (
+                ",".join(p.selected)
+                if op in ("install", "update", "repair")
+                else (
+                    a.components
+                    if op == "system"
+                    else (a.mode if op in ("guard", "zapret") else "-")
+                )
+            )
+            f.write(f"{int(time.time())} {op} {scope} start\n")
+            f.flush()
             try:
                 task()
             except BaseException:
